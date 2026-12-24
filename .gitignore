@@ -1,0 +1,11 @@
+@"
+bin/
+*.exe
+*.out
+report*.md
+.env
+"@ | Set-Content -Path ".gitignore" -Encoding UTF8
+
+.kilo/
+docs/
+AGENTS.md
