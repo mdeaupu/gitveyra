@@ -64,19 +64,9 @@ func Analyze(repo models.RepoInfo, commits []models.CommitRecord, opts Options) 
 		generatedAt = time.Now().In(loc)
 	}
 
-	since, sinceSet, err := parseSince(opts.Since, loc)
+	since, sinceSet, until, untilSet, err := resolveFilter(opts.Since, opts.Until, loc)
 	if err != nil {
 		return models.ActivitySummary{}, err
-	}
-	until, untilSet, err := parseUntil(opts.Until, loc)
-	if err != nil {
-		return models.ActivitySummary{}, err
-	}
-	if sinceSet && untilSet && !since.Before(until) {
-		return models.ActivitySummary{}, &ValidationError{
-			Field:   "since/until",
-			Message: "since harus lebih awal daripada until",
-		}
 	}
 
 	summary := models.ActivitySummary{
@@ -181,6 +171,35 @@ func Analyze(repo models.RepoInfo, commits []models.CommitRecord, opts Options) 
 	summary.TopFiles = files
 
 	return summary, nil
+}
+
+// ValidateFilter memvalidasi format serta urutan --since/--until tanpa
+// membutuhkan data repository. Error yang dikembalikan memenuhi
+// errors.Is(err, ErrInvalidOptions).
+func ValidateFilter(since, until string, loc *time.Location) error {
+	_, _, _, _, err := resolveFilter(since, until, loc)
+	return err
+}
+
+func resolveFilter(sinceInput, untilInput string, loc *time.Location) (time.Time, bool, time.Time, bool, error) {
+	if loc == nil {
+		loc = time.Local
+	}
+	since, sinceSet, err := parseSince(sinceInput, loc)
+	if err != nil {
+		return time.Time{}, false, time.Time{}, false, err
+	}
+	until, untilSet, err := parseUntil(untilInput, loc)
+	if err != nil {
+		return time.Time{}, false, time.Time{}, false, err
+	}
+	if sinceSet && untilSet && !since.Before(until) {
+		return time.Time{}, false, time.Time{}, false, &ValidationError{
+			Field:   "since/until",
+			Message: "since harus lebih awal daripada until",
+		}
+	}
+	return since, sinceSet, until, untilSet, nil
 }
 
 func validateTop(top int) (int, error) {
