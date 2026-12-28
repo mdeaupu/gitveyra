@@ -158,11 +158,30 @@ func (r *Runner) run(ctx context.Context, args ...string) (string, string, error
 		return stdout.String(), stderr.String(), fmt.Errorf("%w: %w", ErrGitCanceled, ctxErr)
 	}
 
-	stderrText := strings.TrimSpace(stderr.String())
+	stderrText := sanitizeStderr(stderr.String(), 300)
 	if stderrText != "" {
 		return stdout.String(), stderr.String(), fmt.Errorf("%w: git %s: %v: %s", ErrGitCommandFailed, strings.Join(args, " "), err, stderrText)
 	}
 	return stdout.String(), stderr.String(), fmt.Errorf("%w: git %s: %v", ErrGitCommandFailed, strings.Join(args, " "), err)
+}
+
+// sanitizeStderr netralkan karakter kontrol/baris baru berlebih dan membatasi
+// panjang ringkasan stderr sebelum disisipkan ke pesan error publik, sehingga
+// output Git yang malformed tidak bocor sebagai teks tak terkontrol ke layar.
+func sanitizeStderr(s string, max int) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r == '\n' || r == '\r' || r == '\t' || r < 32 {
+			b.WriteByte(' ')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	result := strings.TrimSpace(b.String())
+	if len(result) > max {
+		result = result[:max] + "..."
+	}
+	return result
 }
 
 func parseGitBool(value string) (bool, bool) {

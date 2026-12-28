@@ -62,7 +62,10 @@ func WriteFile(req Request, data []byte) (string, error) {
 		return "", fmt.Errorf("writer: memeriksa target output: %w", err)
 	}
 
-	roots := canonicalRoots(req)
+	roots, err := canonicalRoots(req)
+	if err != nil {
+		return "", fmt.Errorf("writer: meresolusi path repository target: %w", err)
+	}
 
 	if insideRepository(target, roots) {
 		return "", ErrPathInsideRepo
@@ -99,7 +102,7 @@ func WriteFile(req Request, data []byte) (string, error) {
 	return target, nil
 }
 
-func canonicalRoots(req Request) []string {
+func canonicalRoots(req Request) ([]string, error) {
 	candidates := []string{req.RepoRoot, req.GitDir, req.CommonDir}
 	roots := make([]string, 0, len(candidates))
 	for _, root := range candidates {
@@ -108,14 +111,15 @@ func canonicalRoots(req Request) []string {
 		}
 		abs, err := filepath.Abs(root)
 		if err != nil {
-			abs = filepath.Clean(root)
+			return nil, fmt.Errorf("writer: path repository %q tidak dapat diubah ke absolut: %w", root, err)
 		}
-		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-			abs = resolved
+		resolved, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			return nil, fmt.Errorf("writer: meresolusi symlink path repository %q: %w", abs, err)
 		}
-		roots = append(roots, abs)
+		roots = append(roots, resolved)
 	}
-	return roots
+	return roots, nil
 }
 
 func ensureParentDirectory(parent string) error {
