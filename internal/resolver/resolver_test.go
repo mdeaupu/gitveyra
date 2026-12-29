@@ -109,7 +109,7 @@ func initRepository(t *testing.T, dir string, bare bool) {
 
 func assertTargetPaths(t *testing.T, target resolver.Target, wantInput, wantRoot string) {
 	t.Helper()
-	wantInput = normalizeExpectedPath(t, wantInput)
+	wantInput = absClean(t, wantInput)
 	wantRoot = normalizeExpectedPath(t, wantRoot)
 	assertSamePath(t, "InputPath", target.InputPath, wantInput)
 	assertSamePath(t, "Root", target.Root, wantRoot)
