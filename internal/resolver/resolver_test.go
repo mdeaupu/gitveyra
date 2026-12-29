@@ -50,6 +50,14 @@ func absClean(t *testing.T, path string) string {
 	return filepath.Clean(abs)
 }
 
+func normalizeExpectedPath(t *testing.T, path string) string {
+	t.Helper()
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return absClean(t, path)
+}
+
 func assertSamePath(t *testing.T, label, got, want string) {
 	t.Helper()
 	got = filepath.Clean(got)
@@ -101,6 +109,8 @@ func initRepository(t *testing.T, dir string, bare bool) {
 
 func assertTargetPaths(t *testing.T, target resolver.Target, wantInput, wantRoot string) {
 	t.Helper()
+	wantInput = normalizeExpectedPath(t, wantInput)
+	wantRoot = normalizeExpectedPath(t, wantRoot)
 	assertSamePath(t, "InputPath", target.InputPath, wantInput)
 	assertSamePath(t, "Root", target.Root, wantRoot)
 	assertSamePath(t, "GitDir", target.GitDir, filepath.Join(wantRoot, ".git"))
