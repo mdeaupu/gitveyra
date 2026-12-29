@@ -725,7 +725,7 @@ func TestReaderNumStatMerge(t *testing.T) {
 	}
 	if len(merge.Files) != 0 {
 		t.Errorf("merge Files=%v, want empty", merge.Files)
-}
+	}
 }
 
 func TestReaderNumStatPath(t *testing.T) {
@@ -788,10 +788,10 @@ func TestReaderNumStatParserMalformed(t *testing.T) {
 	}
 
 	validCases := map[string]struct {
-		entry      string
-		wantFiles  []string
-		wantAdd    int
-		wantDel    int
+		entry     string
+		wantFiles []string
+		wantAdd   int
+		wantDel   int
 	}{
 		"empty commit":    {entry: "", wantFiles: []string{}, wantAdd: 0, wantDel: 0},
 		"normal text":     {entry: "1\t2\tpath.txt", wantFiles: []string{"path.txt"}, wantAdd: 1, wantDel: 2},
@@ -823,13 +823,13 @@ func TestReaderNumStatParserMalformed(t *testing.T) {
 	}
 
 	malformedCases := map[string]string{
-		"missing header marker":  "1\t1\ta.txt\x00",
-		"invalid header hash":    "\x1enot-a-hash\x00",
+		"missing header marker":   "1\t1\ta.txt\x00",
+		"invalid header hash":     "\x1enot-a-hash\x00",
 		"entry wrong field count": record("1\t1"),
-		"invalid added number":   record("abc\t1\ta.txt"),
-		"invalid deleted number": record("1\txyz\ta.txt"),
-		"empty path":             record("1\t1\t"),
-		"missing terminator":     "\x1e" + hash + "\x001\t1\ta.txt",
+		"invalid added number":    record("abc\t1\ta.txt"),
+		"invalid deleted number":  record("1\txyz\ta.txt"),
+		"empty path":              record("1\t1\t"),
+		"missing terminator":      "\x1e" + hash + "\x001\t1\ta.txt",
 	}
 	for name, raw := range malformedCases {
 		t.Run(name, func(t *testing.T) {

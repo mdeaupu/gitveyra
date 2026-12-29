@@ -68,8 +68,8 @@ func sampleSummary() models.ActivitySummary {
 			Subject: "Tambahkan ringkasan",
 			IsMerge: false,
 		},
-		NumStat:     true,
-		LinesAdded:  18,
+		NumStat:      true,
+		LinesAdded:   18,
 		LinesDeleted: 4,
 		ExtensionDistribution: []models.ExtensionStat{
 			{Extension: ".go", FileCount: 3, CommitCount: 6},
@@ -201,8 +201,7 @@ func TestMarkdownOutput(t *testing.T) {
 		"2027-01-01 00:00:00 +07:00",
 		"2026-12-31 17:00:00 UTC",
 		"merge commit dihitung dalam total commit dan aktivitas author, tetapi dikecualikan dari frekuensi perubahan file",
-		"BR-GV-12",
-		"BR-GV-14",
+		"GitVeyra tidak membaca isi file untuk analisis",
 		"bukan ukuran kualitas kode",
 		"[since, until)",
 		"0123456789abcdef0123456789abcdef01234567",
@@ -381,8 +380,8 @@ func TestDisclaimerAndMergePolicyAlwaysPresent(t *testing.T) {
 				if !strings.Contains(out, "dikecualikan dari frekuensi perubahan file") {
 					t.Errorf("missing merge policy:\n%s", out)
 				}
-				if !strings.Contains(out, "BR-GV-12") || !strings.Contains(out, "BR-GV-14") {
-					t.Errorf("missing business rule references:\n%s", out)
+				if strings.Contains(out, "BR-GV-") || strings.Contains(out, "MVP") {
+					t.Errorf("output should not expose internal rule codes or MVP wording:\n%s", out)
 				}
 			})
 		}
@@ -634,22 +633,22 @@ func TestJSONOutputContract(t *testing.T) {
 	var doc struct {
 		SchemaVersion string `json:"schema_version"`
 		Filters       struct {
-			Since     string `json:"since"`
-			Until     string `json:"until"`
-			Last      string `json:"last"`
-			Author    string `json:"author"`
-			Path      string `json:"path"`
-			NoMerges  bool   `json:"no_merges"`
-			NumStat   bool   `json:"numstat"`
+			Since    string `json:"since"`
+			Until    string `json:"until"`
+			Last     string `json:"last"`
+			Author   string `json:"author"`
+			Path     string `json:"path"`
+			NoMerges bool   `json:"no_merges"`
+			NumStat  bool   `json:"numstat"`
 		} `json:"filters"`
 		Summary struct {
-			TotalCommits          int                      `json:"total_commits"`
-			Authors               []models.AuthorActivity `json:"authors"`
+			TotalCommits          int                          `json:"total_commits"`
+			Authors               []models.AuthorActivity      `json:"authors"`
 			TopFiles              []models.FileChangeFrequency `json:"top_files"`
-			ExtensionDistribution []models.ExtensionStat  `json:"extension_distribution"`
-			RecentCommits         []models.CommitSummary  `json:"recent_commits"`
-			LinesAdded            int                      `json:"lines_added"`
-			LinesDeleted          int                      `json:"lines_deleted"`
+			ExtensionDistribution []models.ExtensionStat       `json:"extension_distribution"`
+			RecentCommits         []models.CommitSummary       `json:"recent_commits"`
+			LinesAdded            int                          `json:"lines_added"`
+			LinesDeleted          int                          `json:"lines_deleted"`
 		} `json:"summary"`
 	}
 	if err := json.Unmarshal([]byte(first), &doc); err != nil {
@@ -770,10 +769,13 @@ func TestMarkdownEnhancedSectionsAndDisclaimer(t *testing.T) {
 		}
 	}
 	// Disclaimer dan kebijakan.
-	for _, want := range []string{"BR-GV-12", "BR-GV-14", "bukan ukuran kualitas kode", "merge commit dihitung"} {
+	for _, want := range []string{"bukan ukuran kualitas kode", "merge commit dihitung"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("markdown missing disclaimer/policy %q", want)
 		}
+	}
+	if strings.Contains(out, "BR-GV-") || strings.Contains(out, "MVP") {
+		t.Errorf("markdown should not expose internal rule codes or MVP wording:\n%s", out)
 	}
 	// Escaping pipa pada author.
 	if !strings.Contains(out, `Alice \| Admin`) {
@@ -793,10 +795,10 @@ func TestUnbornEmptyRepoAcrossFormats(t *testing.T) {
 	}
 
 	for name, out := range map[string]string{
-		"summary-table": renderWithOptions(t, SummaryWithOptions, s, RenderOptions{Format: FormatTable}),
+		"summary-table":  renderWithOptions(t, SummaryWithOptions, s, RenderOptions{Format: FormatTable}),
 		"activity-table": renderWithOptions(t, ActivityWithOptions, s, RenderOptions{Format: FormatTable}),
-		"json":          renderWithOptions(t, RenderJSON, s, RenderOptions{Format: FormatJSON}),
-		"markdown":      renderWithOptions(t, MarkdownWithOptions, s, RenderOptions{Format: FormatMarkdown}),
+		"json":           renderWithOptions(t, RenderJSON, s, RenderOptions{Format: FormatJSON}),
+		"markdown":       renderWithOptions(t, MarkdownWithOptions, s, RenderOptions{Format: FormatMarkdown}),
 	} {
 		if out == "" {
 			t.Errorf("%s output empty for unborn repo", name)
@@ -912,8 +914,8 @@ func TestSummaryHasFollowUpHintAndDisclaimer(t *testing.T) {
 	if !strings.Contains(out, "activity") {
 		t.Errorf("summary should include follow-up hint mentioning activity:\n%s", out)
 	}
-	if !strings.Contains(out, "BR-GV-12") || !strings.Contains(out, "BR-GV-14") {
-		t.Errorf("summary should mention BR-GV-12 and BR-GV-14:\n%s", out)
+	if strings.Contains(out, "BR-GV-") || strings.Contains(out, "MVP") {
+		t.Errorf("summary should not expose internal rule codes or MVP wording:\n%s", out)
 	}
 	// Pastikan hanya/relevan satu baris hint di bawah summary.
 	if !strings.Contains(out, "gitveyra") {
