@@ -43,7 +43,7 @@ type RenderOptions struct {
 
 const (
 	SchemaVersion = "1.0"
-	CLIVersion    = "1.1.0"
+	CLIVersion    = "1.0.0"
 
 	mergePolicyNote = "Kebijakan merge: merge commit dihitung dalam total commit dan aktivitas author, tetapi dikecualikan dari frekuensi perubahan file; perubahan yang hanya muncul saat resolusi konflik merge tidak terhitung dalam frekuensi file."
 	statsNote       = "Catatan: statistik aktivitas (commit, author, file) adalah indikator aktivitas metadata, bukan ukuran kualitas kode, produktivitas, atau kontribusi individual developer (BR-GV-12). MVP tidak membaca isi file untuk analisis dan tidak melakukan code review atau security scanning (BR-GV-14)."

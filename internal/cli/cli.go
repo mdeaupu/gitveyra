@@ -36,7 +36,7 @@ const (
 // Version adalah versi CLI GitVeyra. Dapat dioverride saat build dengan
 // -ldflags "-X github.com/mdeaupu/gitveyra/internal/cli.Version=<versi>".
 var (
-	Version = "1.1.0"
+	Version = "1.0.0"
 	Commit  = ""
 )
 

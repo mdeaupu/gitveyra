@@ -455,7 +455,7 @@ func TestVersionCommand(t *testing.T) {
 		if errOut != "" {
 			t.Errorf("stderr = %q, want empty", errOut)
 		}
-		if !strings.Contains(out, Version) || !strings.Contains(out, "1.1.0") {
+		if !strings.Contains(out, Version) || !strings.Contains(out, "1.0.0") {
 			t.Errorf("version stdout should contain version %q, got %q", Version, out)
 		}
 		if strings.Count(strings.TrimSpace(out), "\n") != 0 {
