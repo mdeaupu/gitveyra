@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -11,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 func runCLI(args ...string) (code int, stdout, stderr string) {
@@ -440,6 +443,708 @@ func TestUsageValidationErrorsExit1(t *testing.T) {
 			}
 			assertNoANSI(t, "stderr", errOut)
 		})
+	}
+}
+
+func TestVersionCommand(t *testing.T) {
+	t.Run("default version exits 0 and prints version", func(t *testing.T) {
+		code, out, errOut := runCLI("version")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		if errOut != "" {
+			t.Errorf("stderr = %q, want empty", errOut)
+		}
+		if !strings.Contains(out, Version) || !strings.Contains(out, "1.1.0") {
+			t.Errorf("version stdout should contain version %q, got %q", Version, out)
+		}
+		if strings.Count(strings.TrimSpace(out), "\n") != 0 {
+			t.Errorf("version stdout should be one concise line, got %q", out)
+		}
+		assertNoANSI(t, "version stdout", out)
+	})
+
+	t.Run("Version and Commit overrides are reflected", func(t *testing.T) {
+		oldVersion, oldCommit := Version, Commit
+		t.Cleanup(func() {
+			Version, Commit = oldVersion, oldCommit
+		})
+		Version = "9.9.9"
+		Commit = "abc1234"
+
+		code, out, errOut := runCLI("version")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		if !strings.Contains(out, "9.9.9") || !strings.Contains(out, "abc1234") {
+			t.Errorf("version stdout = %q, want overridden version and commit", out)
+		}
+		assertNoANSI(t, "version stdout", out)
+	})
+
+	t.Run("version help exits 0", func(t *testing.T) {
+		code, out, errOut := runCLI("version", "--help")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		if errOut != "" {
+			t.Errorf("stderr = %q, want empty", errOut)
+		}
+		for _, want := range []string{"gitveyra version", "Penggunaan:", "Contoh:"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("version --help missing %q\nstdout:\n%s", want, out)
+			}
+		}
+		assertNoANSI(t, "version help stdout", out)
+	})
+
+	rejected := []struct {
+		name string
+		args []string
+	}{
+		{"extra positional arg", []string{"version", "extra"}},
+		{"multiple extra positional args", []string{"version", "extra", "lagi"}},
+		{"unknown flag", []string{"version", "--unknown-flag"}},
+		{"unknown short flag", []string{"version", "-x"}},
+		{"help with extra positional arg", []string{"version", "--help", "extra"}},
+	}
+	for _, tt := range rejected {
+		t.Run(tt.name, func(t *testing.T) {
+			code, out, errOut := runCLI(tt.args...)
+			if code != 1 {
+				t.Fatalf("exit code = %d, want 1; stdout = %q; stderr = %q", code, out, errOut)
+			}
+			if out != "" {
+				t.Errorf("stdout = %q, want empty on usage error", out)
+			}
+			if !strings.Contains(errOut, "[ERROR]") {
+				t.Errorf("stderr should contain [ERROR], got %q", errOut)
+			}
+			assertNoANSI(t, "stderr", errOut)
+		})
+	}
+}
+
+type cliJSONDoc struct {
+	SchemaVersion string `json:"schema_version"`
+	Version       string `json:"version"`
+	Filters       struct {
+		Since    string `json:"since"`
+		Until    string `json:"until"`
+		Last     string `json:"last"`
+		Author   string `json:"author"`
+		Path     string `json:"path"`
+		NoMerges bool   `json:"no_merges"`
+		NumStat  bool   `json:"numstat"`
+	} `json:"filters"`
+	Summary struct {
+		TotalCommits int `json:"total_commits"`
+		LinesAdded   int `json:"lines_added"`
+		LinesDeleted int `json:"lines_deleted"`
+		Authors      []struct {
+			Name        string `json:"name"`
+			Email       string `json:"email"`
+			CommitCount int    `json:"commit_count"`
+		} `json:"authors"`
+		TopFiles []struct {
+			Path        string `json:"path"`
+			ChangeCount int    `json:"change_count"`
+		} `json:"top_files"`
+		RecentCommits []struct {
+			Subject string `json:"subject"`
+			IsMerge bool   `json:"is_merge"`
+		} `json:"recent_commits"`
+	} `json:"summary"`
+}
+
+func decodeJSONOutput(t *testing.T, out string) cliJSONDoc {
+	t.Helper()
+	assertNoANSI(t, "json stdout", out)
+	var doc cliJSONDoc
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("stdout is not valid JSON: %v\nstdout:\n%s", err, out)
+	}
+	if doc.SchemaVersion != "1.0" {
+		t.Errorf("schema_version = %q, want %q", doc.SchemaVersion, "1.0")
+	}
+	if doc.Version == "" {
+		t.Errorf("version field is empty in JSON output")
+	}
+	return doc
+}
+
+func createRecentFixtureRepo(t *testing.T) string {
+	t.Helper()
+	dir := initFixtureRepo(t)
+	now := time.Now()
+	commitFixtureFile(t, dir, "src/a.txt", "satu\n", "recent alice", "Alice Dev", "alice@example.com", now.Add(-48*time.Hour).Format(time.RFC3339))
+	commitFixtureFile(t, dir, "docs/b.md", "dua\n", "recent bob", "Bob Ops", "bob@example.com", now.Add(-3*time.Hour).Format(time.RFC3339))
+	commitFixtureFile(t, dir, "old.txt", "tiga\n", "old alice", "Alice Dev", "alice@example.com", now.Add(-30*24*time.Hour).Format(time.RFC3339))
+	return dir
+}
+
+func createMergeFixtureRepo(t *testing.T) string {
+	t.Helper()
+	dir := initFixtureRepo(t)
+	commitFixtureFile(t, dir, "base.txt", "base\n", "base commit", "Alice Dev", "alice@example.com", "2026-12-10T10:00:00+07:00")
+	runFixtureGit(t, dir, nil, "checkout", "--quiet", "-b", "feature")
+	commitFixtureFile(t, dir, "feature.txt", "feature\n", "feature commit", "Bob Ops", "bob@example.com", "2026-12-10T11:00:00+07:00")
+	runFixtureGit(t, dir, nil, "checkout", "--quiet", "main")
+	commitFixtureFile(t, dir, "main.txt", "main\n", "main commit", "Alice Dev", "alice@example.com", "2026-12-10T12:00:00+07:00")
+	env := []string{
+		"GIT_AUTHOR_NAME=Alice Dev",
+		"GIT_AUTHOR_EMAIL=alice@example.com",
+		"GIT_COMMITTER_NAME=Alice Dev",
+		"GIT_COMMITTER_EMAIL=alice@example.com",
+		"GIT_AUTHOR_DATE=2026-12-10T13:00:00+07:00",
+		"GIT_COMMITTER_DATE=2026-12-10T13:00:00+07:00",
+	}
+	runFixtureGit(t, dir, env, "merge", "--no-ff", "-m", "merge feature", "feature")
+	return dir
+}
+
+func TestEndToEndV11FormatsAndColor(t *testing.T) {
+	repo := createFixtureRepo(t)
+	before := snapshotRepo(t, repo)
+
+	for _, sub := range []string{"summary", "activity"} {
+		t.Run(sub+" format json valid and no ANSI even color always", func(t *testing.T) {
+			code, out, errOut := runCLI(sub, "--repo", repo, "--format", "json", "--color", "always")
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0; stderr = %q", code, errOut)
+			}
+			if errOut != "" {
+				t.Errorf("stderr = %q, want empty", errOut)
+			}
+			doc := decodeJSONOutput(t, out)
+			if doc.Summary.TotalCommits != 3 {
+				t.Errorf("summary.total_commits = %d, want 3", doc.Summary.TotalCommits)
+			}
+		})
+
+		t.Run(sub+" format markdown exits 0 and no ANSI", func(t *testing.T) {
+			code, out, errOut := runCLI(sub, "--repo", repo, "--format", "markdown", "--color", "always")
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0; stderr = %q", code, errOut)
+			}
+			if errOut != "" {
+				t.Errorf("stderr = %q, want empty", errOut)
+			}
+			assertNoANSI(t, sub+" markdown stdout", out)
+			for _, want := range []string{"# Laporan Aktivitas Repository GitVeyra", "| Total commit | 3 |"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("%s markdown stdout missing %q\nstdout:\n%s", sub, want, out)
+				}
+			}
+		})
+	}
+
+	t.Run("color always on table emits ANSI", func(t *testing.T) {
+		code, out, errOut := runCLI("summary", "--repo", repo, "--color", "always")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		if !strings.Contains(out, "\x1b[") {
+			t.Errorf("summary --color always should emit ANSI on table format\nstdout:\n%s", out)
+		}
+	})
+
+	t.Run("plain suppresses color despite color always and forces ascii", func(t *testing.T) {
+		code, out, errOut := runCLI("summary", "--repo", repo, "--color", "always", "--plain")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		assertNoANSI(t, "summary --plain --color always stdout", out)
+		if strings.Contains(out, "─") {
+			t.Errorf("--plain output should not contain Unicode rule characters\nstdout:\n%s", out)
+		}
+		if !strings.Contains(out, "Ringkasan Repository GitVeyra") {
+			t.Errorf("summary --plain missing title\nstdout:\n%s", out)
+		}
+	})
+
+	t.Run("ascii output has no ANSI and no Unicode symbols", func(t *testing.T) {
+		code, out, errOut := runCLI("summary", "--repo", repo, "--ascii")
+		if code != 0 {
+			t.Fatalf("summary --ascii exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		assertNoANSI(t, "summary --ascii stdout", out)
+		for _, banned := range []string{"─", "…", "█", "░"} {
+			if strings.Contains(out, banned) {
+				t.Errorf("summary --ascii contains Unicode symbol %q\nstdout:\n%s", banned, out)
+			}
+		}
+
+		code, out, errOut = runCLI("activity", "--repo", repo, "--ascii")
+		if code != 0 {
+			t.Fatalf("activity --ascii exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		assertNoANSI(t, "activity --ascii stdout", out)
+		for _, banned := range []string{"─", "…", "█", "░"} {
+			if strings.Contains(out, banned) {
+				t.Errorf("activity --ascii contains Unicode symbol %q\nstdout:\n%s", banned, out)
+			}
+		}
+	})
+
+	after := snapshotRepo(t, repo)
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("repository fixture changed during new flag commands\nbefore: %+v\nafter:  %+v", before, after)
+	}
+}
+
+func TestLastFilterBehavior(t *testing.T) {
+	repo := createRecentFixtureRepo(t)
+
+	for _, sub := range []string{"summary", "activity"} {
+		t.Run(sub+" --last 7d succeeds and filters old commit", func(t *testing.T) {
+			code, out, errOut := runCLI(sub, "--repo", repo, "--format", "json", "--last", "7d")
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0; stderr = %q", code, errOut)
+			}
+			if errOut != "" {
+				t.Errorf("stderr = %q, want empty", errOut)
+			}
+			doc := decodeJSONOutput(t, out)
+			if doc.Summary.TotalCommits != 2 {
+				t.Errorf("summary.total_commits = %d, want 2", doc.Summary.TotalCommits)
+			}
+			if doc.Filters.Last != "7d" {
+				t.Errorf("filters.last = %q, want %q", doc.Filters.Last, "7d")
+			}
+			if doc.Filters.Since != "" || doc.Filters.Until != "" {
+				t.Errorf("filters since/until = %q/%q, want empty", doc.Filters.Since, doc.Filters.Until)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name string
+		args []string
+	}{
+		{"last zero", []string{"summary", "--repo", repo, "--last", "0d"}},
+		{"last invalid unit", []string{"activity", "--repo", repo, "--last", "7w"}},
+		{"last non numeric", []string{"summary", "--repo", repo, "--last", "abc"}},
+		{"last with since", []string{"summary", "--repo", repo, "--last", "7d", "--since", "2026-01-01"}},
+		{"last with until", []string{"activity", "--repo", repo, "--last", "7d", "--until", "2026-12-31"}},
+		{"last with since and until", []string{"report", "--repo", repo, "--last", "7d", "--since", "2026-01-01", "--until", "2026-12-31", "--output", filepath.Join(t.TempDir(), "r.md")}},
+	}
+	for _, tt := range invalid {
+		t.Run(tt.name, func(t *testing.T) {
+			code, out, errOut := runCLI(tt.args...)
+			if code != 1 {
+				t.Fatalf("exit code = %d, want 1; stdout = %q; stderr = %q", code, out, errOut)
+			}
+			if out != "" {
+				t.Errorf("stdout = %q, want empty on usage error", out)
+			}
+			if !strings.Contains(errOut, "[ERROR]") {
+				t.Errorf("stderr should contain [ERROR], got %q", errOut)
+			}
+			assertNoANSI(t, "stderr", errOut)
+		})
+	}
+}
+
+func TestValidationBeforeGitAccess(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "tidak-ada")
+	outTarget := filepath.Join(t.TempDir(), "report.md")
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"invalid last", []string{"summary", "--repo", missing, "--last", "0d"}},
+		{"last conflicts with since", []string{"activity", "--repo", missing, "--last", "7d", "--since", "2026-01-01"}},
+		{"invalid format", []string{"summary", "--repo", missing, "--format", "xml"}},
+		{"invalid color", []string{"activity", "--repo", missing, "--color", "rainbow"}},
+		{"report unsupported format json", []string{"report", "--repo", missing, "--format", "json", "--output", outTarget}},
+		{"report unsupported format table", []string{"report", "--repo", missing, "--format", "table", "--output", outTarget}},
+		{"report invalid format", []string{"report", "--repo", missing, "--format", "xml", "--output", outTarget}},
+		{"report empty format", []string{"report", "--repo", missing, "--format", "", "--output", outTarget}},
+		{"empty color", []string{"summary", "--repo", missing, "--color", ""}},
+		{"invalid top", []string{"summary", "--repo", missing, "--top", "0"}},
+		{"invalid since", []string{"summary", "--repo", missing, "--since", "bukan-tanggal"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, out, errOut := runCLI(tt.args...)
+			if code != 1 {
+				t.Fatalf("exit code = %d, want 1 (usage error before Git); stdout = %q; stderr = %q", code, out, errOut)
+			}
+			if out != "" {
+				t.Errorf("stdout = %q, want empty on usage error", out)
+			}
+			if !strings.Contains(errOut, "[ERROR]") {
+				t.Errorf("stderr should contain [ERROR], got %q", errOut)
+			}
+			assertNoANSI(t, "stderr", errOut)
+		})
+	}
+	if _, err := os.Stat(outTarget); !os.IsNotExist(err) {
+		t.Errorf("report output must not be created on usage error, stat err = %v", err)
+	}
+}
+
+func TestFilterForwardingAuthorPathNoMergesNumStat(t *testing.T) {
+	t.Run("author substring is case-sensitive on name or email", func(t *testing.T) {
+		repo := createFixtureRepo(t)
+		code, out, errOut := runCLI("summary", "--repo", repo, "--format", "json", "--author", "Alice")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		doc := decodeJSONOutput(t, out)
+		if doc.Filters.Author != "Alice" {
+			t.Errorf("filters.author = %q, want %q", doc.Filters.Author, "Alice")
+		}
+		if doc.Summary.TotalCommits != 2 {
+			t.Errorf("summary.total_commits = %d, want 2", doc.Summary.TotalCommits)
+		}
+		if len(doc.Summary.Authors) != 1 || doc.Summary.Authors[0].Name != "Alice Dev" || doc.Summary.Authors[0].CommitCount != 2 {
+			t.Errorf("authors = %+v, want only Alice Dev (2)", doc.Summary.Authors)
+		}
+
+		code, out, errOut = runCLI("activity", "--repo", repo, "--format", "json", "--author", "ALICE")
+		if code != 0 {
+			t.Fatalf("activity exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		doc = decodeJSONOutput(t, out)
+		if doc.Filters.Author != "ALICE" {
+			t.Errorf("filters.author = %q, want %q", doc.Filters.Author, "ALICE")
+		}
+		if doc.Summary.TotalCommits != 0 || len(doc.Summary.Authors) != 0 || len(doc.Summary.TopFiles) != 0 {
+			t.Errorf("case-mismatched author filter should yield empty result, got total=%d authors=%d files=%d",
+				doc.Summary.TotalCommits, len(doc.Summary.Authors), len(doc.Summary.TopFiles))
+		}
+
+		code, out, errOut = runCLI("summary", "--repo", repo, "--format", "json", "--author", "bob@example.com")
+		if code != 0 {
+			t.Fatalf("email author exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		doc = decodeJSONOutput(t, out)
+		if doc.Summary.TotalCommits != 1 || len(doc.Summary.Authors) != 1 || doc.Summary.Authors[0].Name != "Bob Ops" {
+			t.Errorf("email substring filter total=%d authors=%+v, want 1 Bob Ops", doc.Summary.TotalCommits, doc.Summary.Authors)
+		}
+	})
+
+	t.Run("path forwards to gitreader and result", func(t *testing.T) {
+		repo := createFixtureRepo(t)
+		code, out, errOut := runCLI("summary", "--repo", repo, "--format", "json", "--path", "docs/b.md")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		doc := decodeJSONOutput(t, out)
+		if doc.Filters.Path != "docs/b.md" {
+			t.Errorf("filters.path = %q, want %q", doc.Filters.Path, "docs/b.md")
+		}
+		if doc.Summary.TotalCommits != 1 {
+			t.Errorf("summary.total_commits = %d, want 1", doc.Summary.TotalCommits)
+		}
+		if len(doc.Summary.TopFiles) != 1 || doc.Summary.TopFiles[0].Path != "docs/b.md" {
+			t.Errorf("top_files = %+v, want only docs/b.md", doc.Summary.TopFiles)
+		}
+		if len(doc.Summary.Authors) != 1 || doc.Summary.Authors[0].Name != "Bob Ops" {
+			t.Errorf("authors = %+v, want only Bob Ops", doc.Summary.Authors)
+		}
+		if len(doc.Summary.RecentCommits) != 1 || doc.Summary.RecentCommits[0].Subject != "add docs" {
+			t.Errorf("recent_commits = %+v, want only 'add docs'", doc.Summary.RecentCommits)
+		}
+
+		code, out, errOut = runCLI("activity", "--repo", repo, "--format", "json", "--path", `docs\b.md`)
+		if code != 0 {
+			t.Fatalf("activity backslash path exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		doc = decodeJSONOutput(t, out)
+		if doc.Summary.TotalCommits != 1 {
+			t.Errorf("backslash path total_commits = %d, want 1", doc.Summary.TotalCommits)
+		}
+
+		code, out, errOut = runCLI("activity", "--repo", repo, "--path", "docs/b.md")
+		if code != 0 {
+			t.Fatalf("activity table exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		for _, want := range []string{"Total commit  : 1", "docs/b.md - 1 perubahan", "Bob Ops <bob@example.com> - 1 commit"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("activity table missing %q\nstdout:\n%s", want, out)
+			}
+		}
+		if strings.Contains(out, "Alice Dev") || strings.Contains(out, "a.txt") {
+			t.Errorf("activity table should exclude commits outside path filter\nstdout:\n%s", out)
+		}
+	})
+
+	t.Run("numstat is opt-in and forwarded", func(t *testing.T) {
+		repo := createFixtureRepo(t)
+		code, out, errOut := runCLI("summary", "--repo", repo, "--format", "json")
+		if code != 0 {
+			t.Fatalf("default summary exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		doc := decodeJSONOutput(t, out)
+		if doc.Filters.NumStat {
+			t.Error("filters.numstat = true by default, want false")
+		}
+		if doc.Summary.LinesAdded != 0 || doc.Summary.LinesDeleted != 0 {
+			t.Errorf("lines without --numstat = +%d/-%d, want +0/-0", doc.Summary.LinesAdded, doc.Summary.LinesDeleted)
+		}
+
+		code, out, errOut = runCLI("summary", "--repo", repo, "--format", "json", "--numstat")
+		if code != 0 {
+			t.Fatalf("summary --numstat exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		doc = decodeJSONOutput(t, out)
+		if !doc.Filters.NumStat {
+			t.Error("filters.numstat = false with --numstat, want true")
+		}
+		if doc.Summary.LinesAdded != 3 || doc.Summary.LinesDeleted != 0 {
+			t.Errorf("lines with --numstat = +%d/-%d, want +3/-0", doc.Summary.LinesAdded, doc.Summary.LinesDeleted)
+		}
+
+		code, out, errOut = runCLI("activity", "--repo", repo, "--numstat")
+		if code != 0 {
+			t.Fatalf("activity --numstat exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		if !strings.Contains(out, "Total baris   : +3 / -0") {
+			t.Errorf("activity --numstat missing line total\nstdout:\n%s", out)
+		}
+	})
+
+	t.Run("no-merges excludes merge commits from results", func(t *testing.T) {
+		repo := createMergeFixtureRepo(t)
+		code, out, errOut := runCLI("summary", "--repo", repo, "--format", "json")
+		if code != 0 {
+			t.Fatalf("default summary exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		doc := decodeJSONOutput(t, out)
+		if doc.Filters.NoMerges {
+			t.Error("filters.no_merges = true by default, want false")
+		}
+		if doc.Summary.TotalCommits != 4 {
+			t.Errorf("total without --no-merges = %d, want 4 (including merge)", doc.Summary.TotalCommits)
+		}
+		foundMerge := false
+		for _, c := range doc.Summary.RecentCommits {
+			if c.IsMerge {
+				foundMerge = true
+			}
+		}
+		if !foundMerge {
+			t.Errorf("recent_commits should include merge commit by default")
+		}
+
+		code, out, errOut = runCLI("activity", "--repo", repo, "--format", "json", "--no-merges")
+		if code != 0 {
+			t.Fatalf("activity --no-merges exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		doc = decodeJSONOutput(t, out)
+		if !doc.Filters.NoMerges {
+			t.Error("filters.no_merges = false with --no-merges, want true")
+		}
+		if doc.Summary.TotalCommits != 3 {
+			t.Errorf("total with --no-merges = %d, want 3", doc.Summary.TotalCommits)
+		}
+		for _, c := range doc.Summary.RecentCommits {
+			if c.IsMerge {
+				t.Errorf("recent_commits still contains merge commit with --no-merges: %+v", c)
+			}
+		}
+		if len(doc.Summary.Authors) != 2 || doc.Summary.Authors[0].Name != "Alice Dev" || doc.Summary.Authors[0].CommitCount != 2 {
+			t.Errorf("authors with --no-merges = %+v, want Alice Dev (2) and Bob Ops (1)", doc.Summary.Authors)
+		}
+
+		code, out, errOut = runCLI("summary", "--repo", repo, "--no-merges")
+		if code != 0 {
+			t.Fatalf("summary --no-merges table exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		if !strings.Contains(out, "Total commit  : 3") || !strings.Contains(out, "--no-merges") {
+			t.Errorf("summary --no-merges table missing expected total/filter\nstdout:\n%s", out)
+		}
+	})
+}
+
+func TestReportFormatValidation(t *testing.T) {
+	repo := createFixtureRepo(t)
+	outDir := t.TempDir()
+
+	target := filepath.Join(outDir, "markdown-report.md")
+	code, out, errOut := runCLI("report", "--repo", repo, "--format", "markdown", "--color", "always", "--output", target)
+	if code != 0 {
+		t.Fatalf("report --format markdown exit code = %d, want 0; stderr = %q", code, errOut)
+	}
+	if errOut != "" {
+		t.Errorf("stderr = %q, want empty", errOut)
+	}
+	assertNoANSI(t, "report stdout", out)
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("ReadFile(%q) error = %v", target, err)
+	}
+	assertNoANSI(t, "report file", string(data))
+	if !strings.Contains(string(data), "# Laporan Aktivitas Repository GitVeyra") {
+		t.Errorf("report file missing markdown header")
+	}
+
+	for i, format := range []string{"json", "table", "xml", ""} {
+		t.Run("reject report format "+fmt.Sprintf("%d-%s", i, format), func(t *testing.T) {
+			rejectedTarget := filepath.Join(outDir, fmt.Sprintf("rejected-%d.md", i))
+			code, out, errOut := runCLI("report", "--repo", repo, "--format", format, "--output", rejectedTarget)
+			if code != 1 {
+				t.Fatalf("exit code = %d, want 1; stdout = %q; stderr = %q", code, out, errOut)
+			}
+			if out != "" {
+				t.Errorf("stdout = %q, want empty on usage error", out)
+			}
+			if !strings.Contains(errOut, "[ERROR]") {
+				t.Errorf("stderr should contain [ERROR], got %q", errOut)
+			}
+			if _, err := os.Stat(rejectedTarget); !os.IsNotExist(err) {
+				t.Errorf("report file must not be created for rejected format %q, stat err = %v", format, err)
+			}
+		})
+	}
+}
+
+func TestColorAutoDetectsNonTTYStdoutFile(t *testing.T) {
+	repo := createFixtureRepo(t)
+	outPath := filepath.Join(t.TempDir(), "stdout.txt")
+	outFile, err := os.Create(outPath)
+	if err != nil {
+		t.Fatalf("os.Create(%q) error = %v", outPath, err)
+	}
+	var errBuf bytes.Buffer
+	code := RunContext(context.Background(), []string{"summary", "--repo", repo, "--color", "auto"}, outFile, &errBuf)
+	closeErr := outFile.Close()
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr = %q", code, errBuf.String())
+	}
+	if closeErr != nil {
+		t.Fatalf("close stdout file error = %v", closeErr)
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%q) error = %v", outPath, err)
+	}
+	out := string(data)
+	assertNoANSI(t, "non-TTY file stdout", out)
+	if !strings.Contains(out, "Ringkasan Repository GitVeyra") {
+		t.Errorf("stdout file missing summary title\nstdout:\n%s", out)
+	}
+	assertNoANSI(t, "stderr", errBuf.String())
+}
+
+func TestBackwardCompatibleV100FlagsAndReadOnly(t *testing.T) {
+	repo := createFixtureRepo(t)
+	before := snapshotRepo(t, repo)
+
+	code, out, errOut := runCLI("summary", "--repo", repo, "--since", "2026-12-01", "--until", "2026-12-31", "--top", "1")
+	if code != 0 {
+		t.Fatalf("summary v1.0 flags exit code = %d, want 0; stderr = %q", code, errOut)
+	}
+	if errOut != "" {
+		t.Errorf("summary stderr = %q, want empty", errOut)
+	}
+	if !strings.Contains(out, "Total commit  : 3") || !strings.Contains(out, "a.txt (2 perubahan)") {
+		t.Errorf("summary v1.0 output missing expected content\nstdout:\n%s", out)
+	}
+	if strings.Contains(out, "docs/b.md") {
+		t.Errorf("--top 1 should limit file list to a.txt only\nstdout:\n%s", out)
+	}
+
+	reportPath := filepath.Join(t.TempDir(), "report.md")
+	code, out, errOut = runCLI("report", "--repo", repo, "--since", "2026-12-01", "--until", "2026-12-31", "--top", "5", "--output", reportPath)
+	if code != 0 {
+		t.Fatalf("report v1.0 flags exit code = %d, want 0; stderr = %q", code, errOut)
+	}
+	if !strings.Contains(out, "[OK]") {
+		t.Errorf("report stdout missing [OK]: %q", out)
+	}
+	code, _, errOut = runCLI("report", "--repo", repo, "--since", "2026-12-01", "--until", "2026-12-31", "--top", "5", "--output", reportPath)
+	if code != 3 {
+		t.Fatalf("report without --force on existing file exit code = %d, want 3; stderr = %q", code, errOut)
+	}
+	code, _, errOut = runCLI("report", "--repo", repo, "--since", "2026-12-01", "--until", "2026-12-31", "--top", "5", "--output", reportPath, "--force")
+	if code != 0 {
+		t.Fatalf("report --force exit code = %d, want 0; stderr = %q", code, errOut)
+	}
+
+	after := snapshotRepo(t, repo)
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("repository fixture changed during backward compatibility commands\nbefore: %+v\nafter:  %+v", before, after)
+	}
+}
+
+func TestV11HelpListsNewFlagsAndExamples(t *testing.T) {
+	flags := []string{
+		"--last", "--author", "--path", "--no-merges", "--numstat",
+		"--format", "--color", "--plain", "--ascii",
+	}
+	for _, sub := range []string{"summary", "activity", "report"} {
+		t.Run(sub, func(t *testing.T) {
+			code, out, errOut := runCLI(sub, "--help")
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0; stderr = %q", code, errOut)
+			}
+			if errOut != "" {
+				t.Errorf("stderr = %q, want empty", errOut)
+			}
+			for _, want := range append([]string{"--repo", "--since", "--until", "--top", "Contoh:"}, flags...) {
+				if !strings.Contains(out, want) {
+					t.Errorf("%s --help missing %q\nstdout:\n%s", sub, want, out)
+				}
+			}
+			if sub == "report" && !strings.Contains(out, "--output") || sub == "report" && !strings.Contains(out, "--force") {
+				t.Errorf("report --help missing --output/--force\nstdout:\n%s", out)
+			}
+			if sub != "report" && (strings.Contains(out, "--output") || strings.Contains(out, "--force")) {
+				t.Errorf("%s --help must not list --output/--force\nstdout:\n%s", sub, out)
+			}
+			assertNoANSI(t, sub+" help stdout", out)
+		})
+	}
+
+	t.Run("main help lists version and new flags", func(t *testing.T) {
+		code, out, errOut := runCLI("help")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr = %q", code, errOut)
+		}
+		if errOut != "" {
+			t.Errorf("stderr = %q, want empty", errOut)
+		}
+		for _, want := range []string{"version", "--last", "--numstat", "--format", "--color", "--plain", "--ascii", "gitveyra version"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("help missing %q\nstdout:\n%s", want, out)
+			}
+		}
+		assertNoANSI(t, "help stdout", out)
+	})
+}
+
+func TestNoColorAndTermDumbSuppressAutoColor(t *testing.T) {
+	repo := createFixtureRepo(t)
+	t.Setenv("NO_COLOR", "1")
+	code, out, errOut := runCLI("summary", "--repo", repo, "--color", "always")
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr = %q", code, errOut)
+	}
+	if !strings.Contains(out, "\x1b[") {
+		t.Errorf("--color always should override NO_COLOR on table format")
+	}
+	code, out, errOut = runCLI("summary", "--repo", repo, "--color", "never")
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr = %q", code, errOut)
+	}
+	assertNoANSI(t, "summary --color never stdout", out)
+}
+
+func TestColorOnWritableStdoutFileNonTTYIsAutoWithoutColor(t *testing.T) {
+	repo := createFixtureRepo(t)
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	code, out, errOut := runCLI("summary", "--repo", repo)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr = %q", code, errOut)
+	}
+	assertNoANSI(t, "buffer stdout auto color", out)
+	if !strings.Contains(out, "Ringkasan Repository GitVeyra") {
+		t.Errorf("summary stdout missing title")
 	}
 }
 
