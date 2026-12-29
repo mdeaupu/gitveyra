@@ -3,6 +3,7 @@ package gitreader
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,7 +22,18 @@ func NewReader(r *Runner, root string) *Reader {
 	}
 }
 
-func (r *Reader) Read(ctx context.Context) (models.RepoInfo, []models.CommitRecord, error) {
+// ReadOptions mengatur perilaku pembacaan repository Git.
+type ReadOptions struct {
+	// NumStat meminta statistik baris (ditambahkan/dihapus) per commit
+	// melalui git log --numstat, menggantikan kunjungan --name-status.
+	NumStat bool
+	// Path membatasi hasil hanya pada commit yang menyentuh pathspec ini.
+	// String kosong berarti tidak ada filter pathspec.
+	Path string
+}
+
+// ReadWithOptions membaca metadata repository dengan opsi tambahan.
+func (r *Reader) ReadWithOptions(ctx context.Context, opts ReadOptions) (models.RepoInfo, []models.CommitRecord, error) {
 	if r == nil || r.runner == nil {
 		return models.RepoInfo{}, nil, fmt.Errorf("gitreader: runner Git tidak tersedia")
 	}
@@ -50,12 +62,19 @@ func (r *Reader) Read(ctx context.Context) (models.RepoInfo, []models.CommitReco
 		return models.RepoInfo{}, nil, fmt.Errorf("%w: HeadOID %q bukan hash heksadesimal yang valid", ErrMalformedOutput, repo.HeadOID)
 	}
 
-	metadataOut, _, err := r.runner.run(ctx,
+	pathspec, err := normalizePathspec(opts.Path)
+	if err != nil {
+		return models.RepoInfo{}, nil, err
+	}
+
+	// Metadata commit (author, email, tanggal, subjek, orang tua) — selalu dijalankan.
+	metadataArgs := []string{
 		"--no-pager", "--no-optional-locks", "-C", r.root,
 		"log", "-z", "--encoding=UTF-8", "--no-show-signature", "--no-color", "--no-decorate", "--no-notes",
 		"--format=%H%x00%an%x00%ae%x00%aI%x00%P%x00%s",
-		repo.HeadOID, "--",
-	)
+	}
+	metadataArgs = appendPathspecArgs(metadataArgs, pathspec, repo.HeadOID)
+	metadataOut, _, err := r.runner.run(ctx, metadataArgs...)
 	if err != nil {
 		return models.RepoInfo{}, nil, err
 	}
@@ -64,43 +83,118 @@ func (r *Reader) Read(ctx context.Context) (models.RepoInfo, []models.CommitReco
 	if err != nil {
 		return models.RepoInfo{}, nil, err
 	}
-	if len(commits) == 0 {
+	if len(commits) == 0 && pathspec == "" {
 		return models.RepoInfo{}, nil, fmt.Errorf("%w: metadata commit kosong untuk HeadOID %s", ErrMalformedOutput, repo.HeadOID)
 	}
 
-	filesOut, _, err := r.runner.run(ctx,
-		"--no-pager", "--no-optional-locks", "-C", r.root,
-		"log", "-z", "--encoding=UTF-8", "--no-show-signature", "--no-color", "--no-decorate", "--no-notes", "--no-merges",
-		"--format=%x1e%H", "--name-status", "--no-renames", "--no-ext-diff", "--no-textconv",
-		repo.HeadOID, "--",
-	)
-	if err != nil {
-		return models.RepoInfo{}, nil, err
-	}
-
-	filesByHash, err := parseFileLogOutput(filesOut)
-	if err != nil {
-		return models.RepoInfo{}, nil, err
-	}
-
-	indexByHash := make(map[string]int, len(commits))
-	for i := range commits {
-		indexByHash[commits[i].Hash] = i
-	}
-	for hash, files := range filesByHash {
-		idx, ok := indexByHash[hash]
-		if !ok {
-			return models.RepoInfo{}, nil, fmt.Errorf("%w: hash commit file %q tidak ditemukan pada metadata", ErrMalformedOutput, hash)
+	if opts.NumStat {
+		numstatArgs := []string{
+			"--no-pager", "--no-optional-locks", "-C", r.root,
+			"log", "-z", "--encoding=UTF-8", "--no-show-signature", "--no-color", "--no-decorate", "--no-notes", "--no-merges",
+			"--format=%x1e%H", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv",
 		}
-		if commits[idx].IsMerge {
-			continue
+		numstatArgs = appendPathspecArgs(numstatArgs, pathspec, repo.HeadOID)
+		numstatOut, _, err := r.runner.run(ctx, numstatArgs...)
+		if err != nil {
+			return models.RepoInfo{}, nil, err
 		}
-		if len(files) > 0 {
-			commits[idx].Files = files
+
+		numstatByHash, err := parseNumStatOutput(numstatOut)
+		if err != nil {
+			return models.RepoInfo{}, nil, err
+		}
+
+		indexByHash := make(map[string]int, len(commits))
+		for i := range commits {
+			indexByHash[commits[i].Hash] = i
+		}
+		for hash, ns := range numstatByHash {
+			idx, ok := indexByHash[hash]
+			if !ok {
+				continue
+			}
+			if commits[idx].IsMerge {
+				continue
+			}
+			commits[idx].Files = ns.Files
+			commits[idx].LinesAdded = ns.LinesAdded
+			commits[idx].LinesDeleted = ns.LinesDeleted
+		}
+	} else {
+		filesArgs := []string{
+			"--no-pager", "--no-optional-locks", "-C", r.root,
+			"log", "-z", "--encoding=UTF-8", "--no-show-signature", "--no-color", "--no-decorate", "--no-notes", "--no-merges",
+			"--format=%x1e%H", "--name-status", "--no-renames", "--no-ext-diff", "--no-textconv",
+		}
+		filesArgs = appendPathspecArgs(filesArgs, pathspec, repo.HeadOID)
+		filesOut, _, err := r.runner.run(ctx, filesArgs...)
+		if err != nil {
+			return models.RepoInfo{}, nil, err
+		}
+
+		filesByHash, err := parseFileLogOutput(filesOut)
+		if err != nil {
+			return models.RepoInfo{}, nil, err
+		}
+
+		indexByHash := make(map[string]int, len(commits))
+		for i := range commits {
+			indexByHash[commits[i].Hash] = i
+		}
+		for hash, files := range filesByHash {
+			idx, ok := indexByHash[hash]
+			if !ok {
+				return models.RepoInfo{}, nil, fmt.Errorf("%w: hash commit file %q tidak ditemukan pada metadata", ErrMalformedOutput, hash)
+			}
+			if commits[idx].IsMerge {
+				continue
+			}
+			if len(files) > 0 {
+				commits[idx].Files = files
+			}
 		}
 	}
 
 	return repo, commits, nil
+}
+
+// Read adalah kompatibilitas mundur dengan v1.0.0; setara dengan
+// ReadWithOptions(ctx, ReadOptions{}).
+func (r *Reader) Read(ctx context.Context) (models.RepoInfo, []models.CommitRecord, error) {
+	return r.ReadWithOptions(ctx, ReadOptions{})
+}
+
+func appendPathspecArgs(args []string, pathspec, headOID string) []string {
+	args = append(args, headOID)
+	if pathspec != "" {
+		// --literal-pathspecs adalah opsi global Git; harus ditempatkan sebelum
+		// subcommand log (args[0]="--no-pager", args[1]="--no-optional-locks").
+		result := make([]string, 0, len(args)+2)
+		result = append(result, args[:2]...)
+		result = append(result, "--literal-pathspecs")
+		result = append(result, args[2:]...)
+		result = append(result, "--", pathspec)
+		return result
+	}
+	args = append(args, "--")
+	return args
+}
+
+// normalizePathspec menormalisasi path: backslash diganti slash,
+// karakter NUL dan path hanya-whitespace ditolak. String kosong berarti
+// tidak ada pathspec (seluruh file).
+func normalizePathspec(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(path, '\x00') {
+		return "", fmt.Errorf("%w: path mengandung karakter NUL", ErrMalformedOutput)
+	}
+	normalized := strings.ReplaceAll(path, "\\", "/")
+	if strings.TrimSpace(normalized) == "" {
+		return "", fmt.Errorf("%w: path hanya berisi whitespace", ErrMalformedOutput)
+	}
+	return normalized, nil
 }
 
 func parseStatusOutput(raw string) (models.RepoInfo, error) {
@@ -455,4 +549,85 @@ func isValidBranchAB(value string) bool {
 		}
 	}
 	return true
+}
+
+// numstatResult adalah hasil pengakumulasi git log --numstat per commit.
+type numstatResult struct {
+	Files        []string
+	LinesAdded   int
+	LinesDeleted int
+}
+
+// parseNumStatNumber mengurai angka statistik baris. Tanda "-" (file biner
+// dalam output --numstat) dianggap 0 baris.
+func parseNumStatNumber(s string) (int, error) {
+	if s == "-" {
+		return 0, nil
+	}
+	return strconv.Atoi(s)
+}
+
+// parseNumStatOutput mengurai output git log -z --format=%x1e%H --numstat.
+// Setiap record diawali token \x1e<hash> diikuti oleh nol atau lebih entri
+// <added>\t<deleted>\t<path> (diakhiri NUL masing-masing). File biner
+// (- \t - \t path) diterima tanpa angka. Output yang tidak sesuai tata
+// bahasa menghasilkan error yang membungkus ErrMalformedOutput.
+func parseNumStatOutput(raw string) (map[string]numstatResult, error) {
+	results := make(map[string]numstatResult)
+	if raw == "" {
+		return results, nil
+	}
+	if !strings.HasSuffix(raw, "\x00") {
+		return nil, fmt.Errorf("%w: output numstat tidak diakhiri NUL", ErrMalformedOutput)
+	}
+	tokens := splitNULTokens(raw)
+	if len(tokens) == 0 {
+		return results, nil
+	}
+
+	i := 0
+	for i < len(tokens) {
+		token := tokens[i]
+		if !strings.HasPrefix(token, "\x1e") {
+			return nil, fmt.Errorf("%w: entri numstat harus diawali marker record %q", ErrMalformedOutput, token)
+		}
+		hash := token[1:]
+		if !isValidHash(hash) {
+			return nil, fmt.Errorf("%w: hash commit numstat tidak valid %q", ErrMalformedOutput, hash)
+		}
+		i++
+
+		res := numstatResult{}
+		for i < len(tokens) && !strings.HasPrefix(tokens[i], "\x1e") {
+			entry := stripEntryLineBreak(tokens[i])
+			// Token kosong di antara record (artefak NUL berganda) diabaikan.
+			if entry == "" {
+				i++
+				continue
+			}
+			fields := strings.Split(entry, "\t")
+			if len(fields) != 3 {
+				return nil, fmt.Errorf("%w: entri numstat harus memiliki tiga field (ditemukan %d): %q", ErrMalformedOutput, len(fields), entry)
+			}
+			addedStr, delStr, path := fields[0], fields[1], fields[2]
+			if path == "" {
+				return nil, fmt.Errorf("%w: path numstat kosong pada commit %s", ErrMalformedOutput, hash)
+			}
+			added, err := parseNumStatNumber(addedStr)
+			if err != nil {
+				return nil, fmt.Errorf("%w: nilai added tidak valid %q: %v", ErrMalformedOutput, addedStr, err)
+			}
+			del, err := parseNumStatNumber(delStr)
+			if err != nil {
+				return nil, fmt.Errorf("%w: nilai deleted tidak valid %q: %v", ErrMalformedOutput, delStr, err)
+			}
+			res.Files = append(res.Files, path)
+			res.LinesAdded += added
+			res.LinesDeleted += del
+			i++
+		}
+		results[hash] = res
+	}
+
+	return results, nil
 }
