@@ -55,11 +55,14 @@ const (
 
 // Kode SGR ANSI manual; tidak pernah aktif untuk JSON/Markdown.
 const (
-	ansiReset  = "\x1b[0m"
-	ansiBold   = "\x1b[1m"
-	ansiGreen  = "\x1b[32m"
-	ansiYellow = "\x1b[33m"
-	ansiCyan   = "\x1b[36m"
+	ansiReset   = "\x1b[0m"
+	ansiBold    = "\x1b[1m"
+	ansiDim     = "\x1b[2m"
+	ansiRed     = "\x1b[31m"
+	ansiGreen   = "\x1b[32m"
+	ansiYellow  = "\x1b[33m"
+	ansiMagenta = "\x1b[35m"
+	ansiCyan    = "\x1b[36m"
 )
 
 // ResolveColor menentukan apakah warna ANSI aktif dengan urutan prioritas:
@@ -164,6 +167,49 @@ func coloredStatus(s models.ActivitySummary, useColor bool) string {
 	}
 }
 
+func coloredBranch(s models.ActivitySummary, useColor bool) string {
+	return paint(useColor, ansiCyan, branchLabel(s.Repo))
+}
+
+func coloredWorkingTree(s models.ActivitySummary, useColor bool) string {
+	text := workingTreeDetailed(s.Repo)
+	if strings.HasPrefix(workingTreeLabel(s.Repo), "clean") {
+		return paint(useColor, ansiGreen, text)
+	}
+	return paint(useColor, ansiYellow, text)
+}
+
+func coloredLineStats(added, deleted int, useColor bool) string {
+	add := paint(useColor, ansiGreen, fmt.Sprintf("+%d", added))
+	del := paint(useColor, ansiRed, fmt.Sprintf("-%d", deleted))
+	return add + " / " + del
+}
+
+func coloredCommitSummaryLine(c models.CommitSummary, numstat, useColor bool) string {
+	hash := sanitize(c.ShortHash)
+	if hash == "" {
+		hash = shortHash(c.Hash)
+	}
+	var parts []string
+	parts = append(parts, paint(useColor, ansiYellow, hash))
+	if c.IsMerge {
+		parts = append(parts, paint(useColor, ansiMagenta, "[merge]"))
+	}
+	parts = append(parts, paint(useColor, ansiDim, formatTimeOffset(c.Date)))
+	author := sanitize(c.Author)
+	if c.Email != "" {
+		author += " <" + sanitize(c.Email) + ">"
+	}
+	parts = append(parts, author)
+	parts = append(parts, sanitize(c.Subject))
+	if numstat {
+		stats := "(" + paint(useColor, ansiGreen, fmt.Sprintf("+%d", c.LinesAdded)) +
+			"/" + paint(useColor, ansiRed, fmt.Sprintf("-%d", c.LinesDeleted)) + ")"
+		parts = append(parts, stats)
+	}
+	return strings.Join(parts, "  ")
+}
+
 func ruleLine(ascii bool, width int) string {
 	char := "─"
 	if ascii {
@@ -188,14 +234,14 @@ func writeSummaryTable(w io.Writer, s models.ActivitySummary, opts RenderOptions
 	fmt.Fprintf(&b, "%s %s\n", coloredStatus(s, useColor), paint(useColor, ansiBold, "Ringkasan Repository GitVeyra"))
 	b.WriteString(ruleLine(ascii, 60) + "\n")
 	fmt.Fprintf(&b, "Repository    : %s\n", sanitize(s.Repo.Path))
-	fmt.Fprintf(&b, "Branch        : %s\n", branchLabel(s.Repo))
-	fmt.Fprintf(&b, "Working tree  : %s\n", workingTreeDetailed(s.Repo))
+	fmt.Fprintf(&b, "Branch        : %s\n", coloredBranch(s, useColor))
+	fmt.Fprintf(&b, "Working tree  : %s\n", coloredWorkingTree(s, useColor))
 	fmt.Fprintf(&b, "Periode input : %s\n", filterInputsLabel(s))
 	fmt.Fprintf(&b, "Rentang       : %s\n", resolvedRangeLabel(s))
 	fmt.Fprintf(&b, "Filter aktif  : %s\n", activeFiltersLabel(s))
 	fmt.Fprintf(&b, "Total commit  : %d\n", s.TotalCommits)
 	if s.NumStat {
-		fmt.Fprintf(&b, "Total baris   : +%d / -%d\n", s.LinesAdded, s.LinesDeleted)
+		fmt.Fprintf(&b, "Total baris   : %s\n", coloredLineStats(s.LinesAdded, s.LinesDeleted, useColor))
 	}
 	fmt.Fprintf(&b, "Author        : %d author\n", len(s.Authors))
 
@@ -211,7 +257,7 @@ func writeSummaryTable(w io.Writer, s models.ActivitySummary, opts RenderOptions
 
 	b.WriteString(paint(useColor, ansiBold, "Commit terbaru:") + "\n")
 	if c := latestSummary(s); c != nil {
-		fmt.Fprintf(&b, "  %s\n", commitSummaryLine(*c, s.NumStat))
+		fmt.Fprintf(&b, "  %s\n", coloredCommitSummaryLine(*c, s.NumStat, useColor))
 	} else {
 		b.WriteString("  (tidak ada commit)\n")
 	}
@@ -221,8 +267,8 @@ func writeSummaryTable(w io.Writer, s models.ActivitySummary, opts RenderOptions
 	}
 	fmt.Fprintf(&b, "\n[INFO] %s\n", mergePolicyNote)
 	fmt.Fprintf(&b, "[INFO] %s\n", statsNote)
-	fmt.Fprintf(&b, "Hint: jalankan 'gitveyra activity --repo %s' untuk rincian, atau 'gitveyra report --repo %s' untuk laporan Markdown.\n",
-		sanitize(s.Repo.Path), sanitize(s.Repo.Path))
+	fmt.Fprintf(&b, "%s\n", paint(useColor, ansiDim, fmt.Sprintf("Hint: jalankan 'gitveyra activity --repo %s' untuk rincian, atau 'gitveyra report --repo %s' untuk laporan Markdown.",
+		sanitize(s.Repo.Path), sanitize(s.Repo.Path))))
 
 	_, err := io.WriteString(w, b.String())
 	return err
@@ -237,14 +283,14 @@ func writeActivityTable(w io.Writer, s models.ActivitySummary, opts RenderOption
 	fmt.Fprintf(&b, "%s %s\n", coloredStatus(s, useColor), paint(useColor, ansiBold, "Aktivitas Repository GitVeyra"))
 	b.WriteString(ruleLine(ascii, 60) + "\n")
 	fmt.Fprintf(&b, "Repository    : %s\n", sanitize(s.Repo.Path))
-	fmt.Fprintf(&b, "Branch        : %s\n", branchLabel(s.Repo))
-	fmt.Fprintf(&b, "Working tree  : %s\n", workingTreeDetailed(s.Repo))
+	fmt.Fprintf(&b, "Branch        : %s\n", coloredBranch(s, useColor))
+	fmt.Fprintf(&b, "Working tree  : %s\n", coloredWorkingTree(s, useColor))
 	fmt.Fprintf(&b, "Periode input : %s\n", filterInputsLabel(s))
 	fmt.Fprintf(&b, "Rentang       : %s\n", resolvedRangeLabel(s))
 	fmt.Fprintf(&b, "Filter aktif  : %s\n", activeFiltersLabel(s))
 	fmt.Fprintf(&b, "Total commit  : %d\n", s.TotalCommits)
 	if s.NumStat {
-		fmt.Fprintf(&b, "Total baris   : +%d / -%d\n", s.LinesAdded, s.LinesDeleted)
+		fmt.Fprintf(&b, "Total baris   : %s\n", coloredLineStats(s.LinesAdded, s.LinesDeleted, useColor))
 	}
 	b.WriteString("\n")
 
@@ -290,7 +336,7 @@ func writeActivityTable(w io.Writer, s models.ActivitySummary, opts RenderOption
 	}
 	b.WriteString("\n")
 
-	writeTimelineTable(&b, s.Timeline, ascii, ell)
+	writeTimelineTable(&b, s.Timeline, ascii, ell, useColor)
 	b.WriteString("\n")
 
 	b.WriteString(paint(useColor, ansiBold, "Commit terbaru:") + "\n")
@@ -299,14 +345,14 @@ func writeActivityTable(w io.Writer, s models.ActivitySummary, opts RenderOption
 		b.WriteString("  (tidak ada commit)\n")
 	} else {
 		for i, c := range recent {
-			fmt.Fprintf(&b, "  %d. %s\n", i+1, commitSummaryLine(c, s.NumStat))
+			fmt.Fprintf(&b, "  %d. %s\n", i+1, coloredCommitSummaryLine(c, s.NumStat, useColor))
 		}
 	}
 	if c := latestSummary(s); c != nil && len(recent) > 0 {
 		b.WriteString("\n  Detail commit terbaru:\n")
 		fmt.Fprintf(&b, "  Hash    : %s\n", sanitize(c.Hash))
 		fmt.Fprintf(&b, "  Author  : %s <%s>\n", sanitize(c.Author), sanitize(c.Email))
-		fmt.Fprintf(&b, "  Tanggal : %s\n", formatTimeOffset(c.Date))
+		fmt.Fprintf(&b, "  Tanggal : %s\n", paint(useColor, ansiDim, formatTimeOffset(c.Date)))
 		fmt.Fprintf(&b, "  Merge   : %s\n", yesNo(c.IsMerge))
 		fmt.Fprintf(&b, "  Subjek  : %s\n", sanitize(c.Subject))
 	}
@@ -331,7 +377,7 @@ func writeActivityTable(w io.Writer, s models.ActivitySummary, opts RenderOption
 	return err
 }
 
-func writeTimelineTable(b *strings.Builder, tl models.ActivityTimeline, ascii bool, ell string) {
+func writeTimelineTable(b *strings.Builder, tl models.ActivityTimeline, ascii bool, ell string, useColor bool) {
 	granularity := sanitize(string(tl.Granularity))
 	if granularity == "" {
 		granularity = "(tidak tersedia)"
@@ -353,7 +399,7 @@ func writeTimelineTable(b *strings.Builder, tl models.ActivityTimeline, ascii bo
 		rows = append(rows, []string{
 			period,
 			fmt.Sprintf("%d", bucket.CommitCount),
-			barFor(bucket.CommitCount, maxCount, barWidth, ascii),
+			coloredBarFor(bucket.CommitCount, maxCount, barWidth, ascii, useColor),
 		})
 	}
 	b.WriteString(indentLines(alignedTable(
@@ -715,6 +761,39 @@ func barFor(count, max, width int, ascii bool) string {
 	return strings.Repeat(full, filled) + strings.Repeat(empty, width-filled)
 }
 
+// coloredBarFor memberi warna pada bar timeline: bagian terisi cyan, latar dim.
+// Saat useColor=false, hasil sama persis dengan barFor.
+func coloredBarFor(count, max, width int, ascii bool, useColor bool) string {
+	if width <= 0 {
+		return ""
+	}
+	full, empty := "█", "░"
+	if ascii {
+		full, empty = "#", "."
+	}
+	filled := 0
+	if max > 0 && count > 0 {
+		filled = count * width / max
+		if filled == 0 {
+			filled = 1
+		}
+		if filled > width {
+			filled = width
+		}
+	}
+	if !useColor {
+		return strings.Repeat(full, filled) + strings.Repeat(empty, width-filled)
+	}
+	var b strings.Builder
+	if filled > 0 {
+		b.WriteString(paint(useColor, ansiCyan, strings.Repeat(full, filled)))
+	}
+	if width-filled > 0 {
+		b.WriteString(paint(useColor, ansiDim, strings.Repeat(empty, width-filled)))
+	}
+	return b.String()
+}
+
 // truncatePath memotong path panjang dari tengah dengan mempertahankan ekstensi.
 func truncatePath(p string, max int) string {
 	return truncatePathWith(p, max, "…")
@@ -743,15 +822,40 @@ func truncatePathWith(p string, max int, ell string) string {
 	return string(r[:head]) + ell + string(r[len(r)-tail:])
 }
 
+// visibleWidth menghitung lebar tampilan sel dengan mengabaikan kode SGR ANSI
+// agar perataan tabel tetap benar saat warna aktif.
+func visibleWidth(s string) int {
+	width := 0
+	for i := 0; i < len(s); {
+		if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && !((s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= 'a' && s[j] <= 'z')) {
+				j++
+			}
+			if j < len(s) {
+				j++
+			}
+			i = j
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r != utf8.RuneError || size != 1 {
+			width++
+		}
+		i += size
+	}
+	return width
+}
+
 func alignedTable(headers []string, rows [][]string, rightAlign map[int]bool) string {
 	widths := make([]int, len(headers))
 	for i, h := range headers {
-		widths[i] = utf8.RuneCountInString(h)
+		widths[i] = visibleWidth(h)
 	}
 	for _, row := range rows {
 		for i, cell := range row {
 			if i < len(widths) {
-				if n := utf8.RuneCountInString(cell); n > widths[i] {
+				if n := visibleWidth(cell); n > widths[i] {
 					widths[i] = n
 				}
 			}
@@ -763,7 +867,7 @@ func alignedTable(headers []string, rows [][]string, rightAlign map[int]bool) st
 			if i >= len(widths) {
 				continue
 			}
-			pad := widths[i] - utf8.RuneCountInString(cell)
+			pad := widths[i] - visibleWidth(cell)
 			if pad < 0 {
 				pad = 0
 			}
