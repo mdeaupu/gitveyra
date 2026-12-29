@@ -764,6 +764,8 @@ func TestValidationBeforeGitAccess(t *testing.T) {
 		{"empty color", []string{"summary", "--repo", missing, "--color", ""}},
 		{"invalid top", []string{"summary", "--repo", missing, "--top", "0"}},
 		{"invalid since", []string{"summary", "--repo", missing, "--since", "bukan-tanggal"}},
+		{"whitespace path", []string{"summary", "--repo", missing, "--path", "   "}},
+		{"NUL path", []string{"activity", "--repo", missing, "--path", "a\x00b"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

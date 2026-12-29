@@ -214,6 +214,10 @@ func runSubcommand(ctx context.Context, name string, args []string, stdout, stde
 		writeError(stderr, "%v", err)
 		return exitUsage
 	}
+	if err := validatePathFilter(*pathFilter); err != nil {
+		writeError(stderr, "%v. Periksa nilai --path; gunakan pathspec relatif repository tanpa karakter NUL.", err)
+		return exitUsage
+	}
 	if err := analyzer.ValidateFilterWithLast(*since, *until, *last, time.Local); err != nil {
 		writeError(stderr, "%v. Periksa nilai --since, --until, dan --last; gunakan YYYY-MM-DD atau RFC3339 dengan offset eksplisit, pastikan since lebih awal daripada until, dan jangan gabungkan --last dengan --since/--until.", err)
 		return exitUsage
@@ -344,6 +348,19 @@ func validateFormat(command, value string) (formatter.Format, error) {
 		}
 		return "", fmt.Errorf("Nilai --format %q tidak dikenal. Gunakan --format table, json, atau markdown.", value)
 	}
+}
+
+func validatePathFilter(value string) error {
+	if value == "" {
+		return nil
+	}
+	if strings.ContainsRune(value, '\x00') {
+		return errors.New("nilai --path mengandung karakter NUL")
+	}
+	if strings.TrimSpace(strings.ReplaceAll(value, `\`, "/")) == "" {
+		return errors.New("nilai --path hanya berisi whitespace")
+	}
+	return nil
 }
 
 func validateColor(value string) (formatter.ColorMode, error) {
